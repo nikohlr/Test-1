@@ -40,6 +40,11 @@ export const env = {
 
   // Agenten-Terminal (Samantha + Team). Leave AGENTS_INBOUND_TOKEN empty for DEMO MODE.
   agents: {
+    /**
+     * Access code for the terminal itself (browser, phone, ...). Empty = the terminal only
+     * works from this machine. Set it to use the terminal from other devices.
+     */
+    terminalToken: process.env.AGENTS_TERMINAL_TOKEN,
     /** Secret your agents (n8n, own server, ...) send as "Authorization: Bearer <token>" to POST /api/agents/inbound. */
     inboundToken: process.env.AGENTS_INBOUND_TOKEN,
     /** Optional secret sent to your agents' webhookUrl as "Authorization: Bearer <token>". */

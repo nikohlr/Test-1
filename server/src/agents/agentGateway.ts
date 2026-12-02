@@ -1,4 +1,4 @@
-import { env } from "../config/env";
+import { env, isAgentsDemoMode } from "../config/env";
 import { logger } from "../lib/logger";
 import type { AgentStore } from "./agentStore";
 import type { Agent, AgentTask } from "./types";
@@ -11,7 +11,8 @@ export type DeliveryKind = "task" | "message" | "answer" | "stop";
  * - Agent has a webhookUrl (n8n workflow, own agent server, ...): we POST it
  *   there. The agent reports back via POST /api/agents/inbound (or answers
  *   synchronously by returning { reply } in the HTTP response).
- * - No webhookUrl: the demo simulation plays the agent.
+ * - No webhookUrl: in demo mode the simulation plays the agent. In real mode
+ *   nothing can be delivered, and the terminal says so instead of faking a reply.
  */
 export async function deliverToAgent(
   store: AgentStore,
@@ -21,8 +22,15 @@ export async function deliverToAgent(
   text: string,
   questionId?: string
 ) {
+  // Remember which run of the task this delivery belongs to (a stopped task can be started again).
+  const run = store.runOf(task.id);
   if (!agent.webhookUrl) {
-    demoReply(store, task, kind, text);
+    if (isAgentsDemoMode()) {
+      demoReply(store, task, kind, text);
+      return;
+    }
+    store.addMessage(task.id, "system", `${agent.name} hat keine webhookUrl hinterlegt. Das wurde nicht zugestellt.`);
+    markFailedIfStillActive(store, task.id, kind, run);
     return;
   }
 
@@ -51,9 +59,23 @@ export async function deliverToAgent(
     }
   } catch (err: any) {
     logger.warn({ agentId: agent.id, taskId: task.id, err: err?.message }, "Zustellung an Agent fehlgeschlagen");
+    if (!store.getTask(task.id)) return; // task was removed meanwhile
     store.addMessage(task.id, "system", `Zustellung an ${agent.name} fehlgeschlagen (${err?.message ?? "unbekannter Fehler"}).`);
-    if (kind === "task") store.updateTask(task.id, { status: "failed" });
+    markFailedIfStillActive(store, task.id, kind, run);
   }
+}
+
+/**
+ * A failed task delivery ends the Auftrag, but only if nothing else ended it first:
+ * delivery is asynchronous (up to 15 s), so you may have stopped it or the agent may
+ * have reported "done" in the meantime. Those outcomes must not turn into "failed", and
+ * neither must a later run of the same task that was started again in the meantime.
+ */
+function markFailedIfStillActive(store: AgentStore, taskId: string, kind: DeliveryKind, run: number) {
+  if (kind !== "task") return;
+  const current = store.getTask(taskId);
+  if (!current || store.runOf(taskId) !== run) return;
+  if (current.status === "running" || current.status === "waiting") store.updateTask(taskId, { status: "failed" });
 }
 
 function demoReply(store: AgentStore, task: AgentTask, kind: DeliveryKind, text: string) {

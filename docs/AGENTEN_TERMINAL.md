@@ -39,6 +39,18 @@ Ohne `taskId` landet die Meldung beim zuletzt aktiven Auftrag des Agenten.
 
 Mitarbeiter können auch beim Start fest über `AGENTS_REGISTRY` (JSON) eingetragen werden, siehe `.env.example`.
 
-## Wichtig für den Zugriff von Laptop/PC/Handy
+## Zugriff von Laptop/PC/Handy
 
-Der Dev-Server lauscht im Netzwerk (`http://<IP>:5173/terminal`). Von unterwegs erreichst du das Terminal nur, wenn der Server erreichbar gehostet ist oder über ein privates Netz wie Tailscale. Die Terminal-Routen haben noch **kein Login**. Deshalb bitte nicht ungeschützt ins Internet stellen (siehe „Bekannte Vereinfachungen“ im README).
+- **Ohne `AGENTS_TERMINAL_TOKEN`** (Standard): Das Terminal funktioniert nur auf dem Rechner, auf dem der Server läuft (`http://localhost:5173/terminal`). Andere Geräte sehen nur einen Hinweis.
+- **Mit `AGENTS_TERMINAL_TOKEN`** in `server/.env` (langer Zufallswert): Jedes Gerät gibt den Zugangscode einmal ein und bleibt 30 Tage angemeldet (HttpOnly-Cookie). Erst dann ist das Terminal im Netzwerk (`http://<IP>:5173/terminal`) oder über Tailscale nutzbar.
+- Zehn falsche Codes pro Adresse sperren die Anmeldung für 15 Minuten.
+- Der Vite-Proxy gibt die echte Absenderadresse weiter (`xfwd` in `web/vite.config.ts`). Ohne diese Einstellung sähe jedes Gerät für den Server wie „localhost“ aus.
+- Im Demo-Modus (ohne `AGENTS_INBOUND_TOKEN`) nimmt `/api/agents/inbound` ebenfalls nur Meldungen von diesem Rechner an.
+- Die übrigen Seiten der Kommunikationszentrale haben weiterhin kein echtes Login. Den Server deshalb nicht ungeschützt ins Internet stellen.
+
+## Bedienung
+
+- **Stopp** braucht einen zweiten Klick („Wirklich stoppen?“) innerhalb von 4 Sekunden.
+- Solange die Maus über den Panels ist, bleibt ihre Reihenfolge stehen; neue Aufträge erscheinen dann hinten. Sobald die Maus die Panels verlässt, wird wieder sortiert.
+- Ohne `webhookUrl` und außerhalb des Demo-Modus bekommt ein Agent nichts zugestellt; das Terminal zeigt das als Systemmeldung an, der Auftrag wird „Fehler“.
+- Eine `taskId` gehört immer zu genau einem Agenten. Meldet ein anderer Agent dieselbe `taskId`, antwortet der Server mit 409.

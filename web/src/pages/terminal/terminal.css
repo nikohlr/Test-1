@@ -310,6 +310,21 @@
 .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-text) !important; }
 .btn.option { background: var(--panel); border-color: var(--alert); padding: 6px 12px; font-weight: 500; }
 .btn.option:hover:not(:disabled) { background: var(--alert-soft); border-color: var(--alert); }
+.btn.danger { background: var(--alert); border-color: var(--alert); color: #fff !important; font-weight: 600; }
+
+/* --- access gate ------------------------------------------------------------ */
+.panel.gate { height: auto; max-width: 28em; margin: 12vh auto 0; padding: 28px; gap: 14px; }
+.gate-text { color: var(--muted); line-height: 1.5; margin: 0; }
+.gate-form { display: flex; flex-direction: column; gap: 10px; }
+.gate-form input {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.gate-form input:focus { outline: none; border-color: var(--accent); }
 
 .composer { --st: var(--primary); height: auto; }
 .composer-body { padding: 0 18px 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -325,6 +340,12 @@
 @media (prefers-reduced-motion: reduce) {
   .term *, .term *::before { animation: none !important; }
   .panel.alert, .member.st-waiting { box-shadow: 0 0 0 2px var(--alert), 0 0 18px rgba(224, 38, 58, 0.45); }
+}
+
+/* --- touch screens: big enough to hit with a finger --------------------------- */
+@media (pointer: coarse) {
+  .seg button, .tool, .filter, .needs-jump, .btn, .btn.option { min-height: 40px; }
+  .icon-btn { min-width: 40px; min-height: 40px; }
 }
 
 /* --- phone ---------------------------------------------------------------- */

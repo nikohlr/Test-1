@@ -2,7 +2,8 @@ import { EventEmitter } from "events";
 import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
-import type { Agent, AgentEvent, AgentMessage, AgentQuestion, AgentTask, TaskStatus } from "./types";
+import { logger } from "../lib/logger";
+import type { Agent, AgentEvent, AgentMessage, AgentQuestion, AgentTask, SequencedEvent, TaskStatus } from "./types";
 
 const MAX_TASKS = 300;
 const MAX_MESSAGES_PER_TASK = 200;
@@ -32,6 +33,12 @@ export class AgentStore extends EventEmitter {
   private messages: AgentMessage[] = [];
   private questions: AgentQuestion[] = [];
   private saveTimer: NodeJS.Timeout | null = null;
+  private saving: Promise<void> | null = null;
+  private dirtyWhileSaving = false;
+  private eventSeq = 0;
+  private lastSaveFailed = false;
+  /** Counts how often a task was (re)started, so late results of an earlier run can be told apart. */
+  private runs = new Map<string, number>();
 
   constructor(private readonly persistFile: string | null = null) {
     super();
@@ -40,6 +47,11 @@ export class AgentStore extends EventEmitter {
   }
 
   // --- reads ---------------------------------------------------------------
+
+  /** Number of the last emitted event (0 = none yet). */
+  get seq(): number {
+    return this.eventSeq;
+  }
 
   listAgents(): Agent[] {
     return [...this.agents.values()].sort((a, b) => Number(b.isLead) - Number(a.isLead) || a.name.localeCompare(b.name));
@@ -55,6 +67,11 @@ export class AgentStore extends EventEmitter {
 
   getTask(id: string): AgentTask | undefined {
     return this.tasks.find((t) => t.id === id);
+  }
+
+  /** Run number of a task: increases every time a finished task is started again. */
+  runOf(taskId: string): number {
+    return this.runs.get(taskId) ?? 0;
   }
 
   listMessages(taskId: string): AgentMessage[] {
@@ -142,6 +159,8 @@ export class AgentStore extends EventEmitter {
       let status = patch.status;
       // Open questions keep the task "waiting" unless it is explicitly ended.
       if (status === "running" && this.openQuestions({ taskId }).length > 0) status = "waiting";
+      const wasFinished = task.status === "done" || task.status === "stopped" || task.status === "failed";
+      if (wasFinished && (status === "running" || status === "waiting")) this.runs.set(taskId, this.runOf(taskId) + 1);
       task.status = status;
       const finished = status === "done" || status === "stopped" || status === "failed";
       task.finishedAt = finished ? task.finishedAt ?? now() : null;
@@ -267,7 +286,8 @@ export class AgentStore extends EventEmitter {
   }
 
   private emitEvent(event: AgentEvent) {
-    this.emit("event", event);
+    const sequenced = { ...event, seq: ++this.eventSeq } as SequencedEvent;
+    this.emit("event", sequenced);
     this.scheduleSave();
   }
 
@@ -279,25 +299,87 @@ export class AgentStore extends EventEmitter {
       this.tasks = state.tasks ?? [];
       this.messages = (state.messages ?? []).filter((m) => m.taskId);
       this.questions = (state.questions ?? []).filter((q) => q.taskId);
-    } catch {
-      // Corrupt or outdated state file: start fresh rather than refusing to boot.
+    } catch (err: any) {
+      // Corrupt state file: keep a copy for inspection instead of silently overwriting it, then start fresh.
+      const backup = `${this.persistFile}.defekt-${Date.now()}`;
+      try {
+        fs.renameSync(this.persistFile, backup);
+      } catch {
+        /* keep going, the error below is what matters */
+      }
+      logger.error({ err: err?.message, backup }, "Agenten-Zustand konnte nicht geladen werden, starte leer (Kopie gesichert)");
+      this.agents.clear();
+      this.tasks = [];
+      this.messages = [];
+      this.questions = [];
     }
   }
 
   private scheduleSave() {
-    if (!this.persistFile || this.saveTimer) return;
+    if (!this.persistFile) return;
+    if (this.saving) {
+      this.dirtyWhileSaving = true; // written again as soon as the current write is done
+      return;
+    }
+    if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      const state: PersistedState = {
-        agents: [...this.agents.values()],
-        tasks: this.tasks,
-        messages: this.messages,
-        questions: this.questions,
-      };
-      fs.mkdirSync(path.dirname(this.persistFile!), { recursive: true });
-      fs.writeFile(this.persistFile!, JSON.stringify(state), () => undefined);
+      void this.save();
     }, 500);
     this.saveTimer.unref?.();
+  }
+
+  /** One write at a time, atomically (temp file + rename), so a crash never leaves a half-written file. */
+  private save(): Promise<void> {
+    const file = this.persistFile!;
+    const state: PersistedState = {
+      agents: [...this.agents.values()],
+      tasks: this.tasks,
+      messages: this.messages,
+      questions: this.questions,
+    };
+    const tmp = `${file}.tmp`;
+    this.saving = (async () => {
+      try {
+        await fs.promises.mkdir(path.dirname(file), { recursive: true });
+        await fs.promises.writeFile(tmp, JSON.stringify(state));
+        await fs.promises.rename(tmp, file);
+        this.lastSaveFailed = false;
+      } catch (err: any) {
+        this.lastSaveFailed = true;
+        logger.error({ err: err?.message, file }, "Agenten-Zustand konnte nicht gespeichert werden, neuer Versuch in 5 s");
+      }
+    })().finally(() => {
+      this.saving = null;
+      if (this.dirtyWhileSaving) {
+        this.dirtyWhileSaving = false;
+        this.scheduleSave();
+      } else if (this.lastSaveFailed && !this.saveTimer) {
+        // Nothing changed meanwhile, but the state on disk is still outdated: try again.
+        this.saveTimer = setTimeout(() => {
+          this.saveTimer = null;
+          void this.save();
+        }, 5000);
+        this.saveTimer.unref?.();
+      }
+    });
+    return this.saving;
+  }
+
+  /** Waits until everything changed so far is on disk (tests, shutdown). */
+  async flush(): Promise<void> {
+    if (!this.persistFile) return;
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      this.dirtyWhileSaving = false;
+      if (this.saving) await this.saving;
+      await this.save();
+    } else if (this.saving) {
+      await this.saving;
+    }
+    if (this.lastSaveFailed) throw new Error("Agenten-Zustand konnte nicht gespeichert werden");
+    if (this.saveTimer) await this.flush();
   }
 }
 

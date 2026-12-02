@@ -44,6 +44,8 @@ const pick = <T>(list: T[]): T => list[Math.floor(Math.random() * list.length)];
 interface SimState {
   targetSteps: number;
   asked: boolean;
+  /** Index of the next progress sentence, so a task never repeats the same sentence. */
+  progress: number;
 }
 
 /** Seeds Samantha + team and keeps their tasks moving so the terminal can be tried without real agents. */
@@ -68,12 +70,13 @@ export function startDemoSimulation(store: AgentStore, intervalMs = 2500): () =>
     const waiting = store.createTask("kundenservice", "Beantworte die neue Anfrage von Frau Weber zum Heckenschnitt.");
     store.addMessage(waiting.id, "agent", "Ich habe den Verlauf gelesen und eine Antwort vorbereitet.");
     store.askQuestion(waiting.id, QUESTIONS.kundenservice.text, QUESTIONS.kundenservice.options);
-    sim.set(waiting.id, { targetSteps: 6, asked: true });
+    sim.set(waiting.id, { targetSteps: 6, asked: true, progress: 1 });
 
     for (const agentId of ["samantha", "recherche", "termine"]) {
       const task = store.createTask(agentId, pick(TASKS[agentId]));
       store.updateTask(task.id, { step: pick(STEPS) });
       store.addMessage(task.id, "agent", PROGRESS[0]);
+      sim.set(task.id, { targetSteps: 5 + Math.floor(Math.random() * 6), asked: false, progress: 1 });
     }
   }
 
@@ -91,7 +94,7 @@ export function startDemoSimulation(store: AgentStore, intervalMs = 2500): () =>
 
     for (const task of active) {
       if (Math.random() < 0.45) continue;
-      const state = sim.get(task.id) ?? { targetSteps: 5 + Math.floor(Math.random() * 6), asked: false };
+      const state = sim.get(task.id) ?? { targetSteps: 5 + Math.floor(Math.random() * 6), asked: false, progress: 0 };
       sim.set(task.id, state);
 
       if (task.stepCount >= state.targetSteps) {
@@ -106,7 +109,10 @@ export function startDemoSimulation(store: AgentStore, intervalMs = 2500): () =>
         continue;
       }
       store.updateTask(task.id, { step: pick(STEPS) });
-      if (Math.random() < 0.6) store.addMessage(task.id, "agent", pick(PROGRESS), { append: true });
+      if (Math.random() < 0.6 && state.progress < PROGRESS.length) {
+        store.addMessage(task.id, "agent", PROGRESS[state.progress], { append: true });
+        state.progress += 1;
+      }
     }
   };
 

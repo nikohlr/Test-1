@@ -63,6 +63,8 @@ export interface AgentSnapshot {
   tasks: AgentTask[];
   questions: AgentQuestion[];
   demoMode: boolean;
+  /** Sequence number of the last event already contained in this snapshot. */
+  seq: number;
 }
 
 /** Events pushed live to every connected terminal (laptop, PC, phone ...) via SSE. */
@@ -72,3 +74,6 @@ export type AgentEvent =
   | { type: "task"; task: AgentTask }
   | { type: "message"; message: AgentMessage }
   | { type: "question"; question: AgentQuestion };
+
+/** Every emitted event carries a strictly increasing number, so clients can drop stale snapshots. */
+export type SequencedEvent = AgentEvent & { seq: number };

@@ -1,29 +1,41 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
-import { timingSafeEqual } from "crypto";
 import { z, ZodError } from "zod";
 import { env, isAgentsDemoMode } from "../config/env";
 import { getAgentStore } from "../agents";
 import { AgentStoreError } from "../agents/agentStore";
 import { deliverToAgent } from "../agents/agentGateway";
-import type { AgentEvent, AgentSnapshot } from "../agents/types";
+import { loginHandler, logoutHandler, requireInboundToken, requireTerminalAccess, terminalAccess } from "../agents/access";
+import type { AgentSnapshot, SequencedEvent } from "../agents/types";
 
 export const agentsRouter = Router();
 
-// --- Terminal (browser) endpoints ------------------------------------------
+// --- Login (open) --------------------------------------------------------------
 
-agentsRouter.get("/", (_req, res) => {
+// Tells the terminal whether it may load, needs the access code, or is local-only.
+agentsRouter.get("/session", (req, res) => {
+  res.json({ access: terminalAccess(req), loginEnabled: !!env.agents.terminalToken });
+});
+agentsRouter.post("/login", loginHandler);
+agentsRouter.post("/logout", logoutHandler);
+
+// --- Terminal (browser) endpoints: all behind the access check ------------------
+
+const terminal = Router();
+
+terminal.get("/", (_req, res) => {
   const store = getAgentStore();
   const snapshot: AgentSnapshot = {
     agents: store.listAgents(),
     tasks: store.listTasks(),
     questions: store.listQuestions(),
     demoMode: isAgentsDemoMode(),
+    seq: store.seq,
   };
   res.json(snapshot);
 });
 
 // Live updates for every open terminal (laptop, PC, phone) via Server-Sent Events.
-agentsRouter.get("/stream", (req, res) => {
+terminal.get("/stream", (req, res) => {
   const store = getAgentStore();
   res.set({
     "Content-Type": "text/event-stream",
@@ -34,7 +46,7 @@ agentsRouter.get("/stream", (req, res) => {
   res.flushHeaders();
   res.write("retry: 3000\n\n");
 
-  const onEvent = (event: AgentEvent) => res.write(`data: ${JSON.stringify(event)}\n\n`);
+  const onEvent = (event: SequencedEvent) => res.write(`data: ${JSON.stringify(event)}\n\n`);
   const heartbeat = setInterval(() => res.write(": ping\n\n"), 25_000);
   store.on("event", onEvent);
   req.on("close", () => {
@@ -46,7 +58,7 @@ agentsRouter.get("/stream", (req, res) => {
 const textSchema = z.object({ text: z.string().trim().min(1).max(8000) });
 
 // New Auftrag for an agent.
-agentsRouter.post("/:agentId/tasks", (req, res) => {
+terminal.post("/:agentId/tasks", (req, res) => {
   const { text } = textSchema.parse(req.body);
   const store = getAgentStore();
   const agent = store.getAgent(req.params.agentId);
@@ -56,14 +68,14 @@ agentsRouter.post("/:agentId/tasks", (req, res) => {
   res.status(201).json(task);
 });
 
-agentsRouter.get("/tasks/:taskId/messages", (req, res) => {
+terminal.get("/tasks/:taskId/messages", (req, res) => {
   const store = getAgentStore();
   if (!store.getTask(req.params.taskId)) return res.status(404).json({ error: "Auftrag nicht gefunden" });
-  res.json(store.listMessages(req.params.taskId));
+  res.json({ seq: store.seq, messages: store.listMessages(req.params.taskId) });
 });
 
 // Follow-up inside a task. If exactly one question is open, the text answers it.
-agentsRouter.post("/tasks/:taskId/messages", (req, res) => {
+terminal.post("/tasks/:taskId/messages", (req, res) => {
   const { text } = textSchema.parse(req.body);
   const store = getAgentStore();
   const task = store.getTask(req.params.taskId);
@@ -81,7 +93,7 @@ agentsRouter.post("/tasks/:taskId/messages", (req, res) => {
   res.status(201).json(message);
 });
 
-agentsRouter.post("/questions/:questionId/answer", (req, res) => {
+terminal.post("/questions/:questionId/answer", (req, res) => {
   const { answer } = z.object({ answer: z.string().trim().min(1).max(4000) }).parse(req.body);
   const store = getAgentStore();
   const question = store.answerQuestion(req.params.questionId, answer);
@@ -90,7 +102,7 @@ agentsRouter.post("/questions/:questionId/answer", (req, res) => {
   res.json(question);
 });
 
-agentsRouter.post("/tasks/:taskId/stop", (req, res) => {
+terminal.post("/tasks/:taskId/stop", (req, res) => {
   const store = getAgentStore();
   const task = store.getTask(req.params.taskId);
   if (!task) return res.status(404).json({ error: "Auftrag nicht gefunden" });
@@ -100,7 +112,7 @@ agentsRouter.post("/tasks/:taskId/stop", (req, res) => {
   res.json(updated);
 });
 
-agentsRouter.post("/tasks/:taskId/archive", (req, res) => {
+terminal.post("/tasks/:taskId/archive", (req, res) => {
   const store = getAgentStore();
   res.json(store.updateTask(req.params.taskId, { archived: true }));
 });
@@ -109,7 +121,11 @@ agentsRouter.post("/tasks/:taskId/archive", (req, res) => {
 // One endpoint, several event types, so an n8n workflow or any script can
 // report with a single HTTP request node.
 
-const id = z.string().min(1);
+const id = z.string().min(1).max(200);
+const httpUrl = z
+  .string()
+  .url()
+  .refine((u) => /^https?:\/\//i.test(u), "Nur http(s)-Adressen");
 const inboundSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("register"),
@@ -117,8 +133,8 @@ const inboundSchema = z.discriminatedUnion("type", [
     name: z.string().min(1),
     role: z.string().optional(),
     isLead: z.boolean().optional(),
-    webhookUrl: z.string().url().nullable().optional(),
-    avatarUrl: z.string().url().nullable().optional(),
+    webhookUrl: httpUrl.nullable().optional(),
+    avatarUrl: httpUrl.nullable().optional(),
   }),
   z.object({ type: z.literal("status"), agentId: id, status: z.enum(["idle", "working", "waiting", "error", "offline"]) }),
   z.object({
@@ -141,21 +157,6 @@ const inboundSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
-function requireInboundToken(req: Request, res: Response, next: NextFunction) {
-  const expected = env.agents.inboundToken;
-  if (!expected) {
-    // Demo mode: allow local testing without a token, but only from this machine.
-    const ip = req.socket.remoteAddress ?? "";
-    if (["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(ip)) return next();
-    return res.status(403).json({ error: "AGENTS_INBOUND_TOKEN ist nicht gesetzt" });
-  }
-  const given = (req.header("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  const a = Buffer.from(given);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return res.status(401).json({ error: "Ungültiges Token" });
-  next();
-}
-
 agentsRouter.post("/inbound", requireInboundToken, (req, res) => {
   const event = inboundSchema.parse(req.body);
   const store = getAgentStore();
@@ -167,8 +168,13 @@ agentsRouter.post("/inbound", requireInboundToken, (req, res) => {
   if (!store.getAgent(event.agentId)) throw new AgentStoreError(404, `Agent "${event.agentId}" nicht gefunden – erst "register" senden`);
   if (event.type === "status") return res.json(store.setAgentStatus(event.agentId, event.status));
 
+  // An explicit taskId must belong to the reporting agent; never touch another agent's Auftrag.
+  const existing = event.taskId ? store.getTask(event.taskId) : undefined;
+  if (existing && existing.agentId !== event.agentId) {
+    throw new AgentStoreError(409, `Auftrag "${event.taskId}" gehört nicht zu Agent "${event.agentId}"`);
+  }
+
   if (event.type === "task") {
-    const existing = event.taskId ? store.getTask(event.taskId) : undefined;
     if (!existing) {
       const task = store.createTask(event.agentId, event.instruction ?? event.title ?? "Auftrag", { id: event.taskId, title: event.title });
       return res.json(event.status && event.status !== "running" ? store.updateTask(task.id, { status: event.status }) : task);
@@ -176,11 +182,12 @@ agentsRouter.post("/inbound", requireInboundToken, (req, res) => {
     return res.json(store.updateTask(existing.id, { title: event.title, status: event.status }));
   }
 
-  // step / progress / message / question: fall back to the agent's latest active task, or open a new one.
-  const task =
-    (event.taskId && store.getTask(event.taskId)) ||
-    store.latestActiveTask(event.agentId) ||
-    store.createTask(event.agentId, event.type === "question" ? "Rückfrage" : "Meldung", { id: event.taskId });
+  // step / progress / message / question: an unknown taskId opens exactly that task;
+  // without taskId fall back to the agent's latest active task, or open a new one.
+  const fallbackTitle = event.type === "question" ? "Rückfrage" : "Meldung";
+  const task = event.taskId
+    ? existing ?? store.createTask(event.agentId, fallbackTitle, { id: event.taskId })
+    : store.latestActiveTask(event.agentId) ?? store.createTask(event.agentId, fallbackTitle);
 
   switch (event.type) {
     case "step":
@@ -193,6 +200,8 @@ agentsRouter.post("/inbound", requireInboundToken, (req, res) => {
       return res.json(store.askQuestion(task.id, event.text, event.options));
   }
 });
+
+agentsRouter.use(requireTerminalAccess, terminal);
 
 // Local error mapping so validation/store errors become 4xx instead of 500.
 agentsRouter.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {

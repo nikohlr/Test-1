@@ -1,6 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { useAgentTerminal, type Agent, type AgentMessage, type AgentQuestion, type AgentTask, type TaskStatus } from "./useAgentTerminal";
+import {
+  useAgentTerminal,
+  type Agent,
+  type AgentMessage,
+  type AgentQuestion,
+  type AgentTask,
+  type TaskStatus,
+  type TerminalAccess,
+} from "./useAgentTerminal";
 import "./terminal.css";
 
 type Filter = "all" | "needs" | "running" | "done";
@@ -56,6 +64,9 @@ export default function TerminalPage() {
   const [composeFor, setComposeFor] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [notifyOn, setNotifyOn] = useState(typeof Notification !== "undefined" && Notification.permission === "granted");
+  // While the mouse is over the panels their order is frozen, so a live re-sort never moves
+  // a different panel under the cursor (e.g. right before you click "Stopp").
+  const [frozenOrder, setFrozenOrder] = useState<string[] | null>(null);
   const taskRefs = useRef(new Map<string, HTMLElement>());
 
   useEffect(() => {
@@ -77,19 +88,25 @@ export default function TerminalPage() {
     done: t.tasks.filter((x) => !isActive(x)).length,
   };
 
-  const visible = t.tasks
+  const sorted = t.tasks
     .filter((x) =>
       filter === "all" ? true : filter === "needs" ? x.status === "waiting" : filter === "running" ? x.status === "running" : !isActive(x)
     )
     .sort((a, b) => ORDER[a.status] - ORDER[b.status] || b.updatedAt.localeCompare(a.updatedAt));
+  const visible = frozenOrder ? keepOrder(sorted, frozenOrder) : sorted;
 
   // Tab title shows what needs you, so you see it from any other window.
   useEffect(() => {
-    document.title = counts.needs ? `(${counts.needs}) braucht dich · Agenten-Terminal` : `Agenten-Terminal · ${counts.running} laufen`;
+    document.title =
+      t.access !== "ok"
+        ? "Agenten-Terminal"
+        : counts.needs
+        ? `(${counts.needs}) braucht dich · Agenten-Terminal`
+        : `Agenten-Terminal · ${counts.running} laufen`;
     return () => {
       document.title = "Broszeit Kommunikationszentrale";
     };
-  }, [counts.needs, counts.running]);
+  }, [t.access, counts.needs, counts.running]);
 
   const jumpTo = (taskId: string) => {
     setFilter("all");
@@ -125,6 +142,14 @@ export default function TerminalPage() {
   });
 
   const composeAgent = t.agents.find((a) => a.id === composeFor) ?? null;
+
+  if (t.access !== "ok") {
+    return (
+      <div className="term" data-theme={theme} style={{ ["--scale" as string]: scale }}>
+        <AccessGate access={t.access} loginEnabled={t.loginEnabled} onLogin={t.login} />
+      </div>
+    );
+  }
 
   return (
     <div className="term" data-theme={theme} style={{ ["--scale" as string]: scale }}>
@@ -201,7 +226,11 @@ export default function TerminalPage() {
         )}
       </div>
 
-      <main className="board">
+      <main
+        className="board"
+        onPointerEnter={(e) => e.pointerType === "mouse" && setFrozenOrder(sorted.map((x) => x.id))}
+        onPointerLeave={() => setFrozenOrder(null)}
+      >
         {composeAgent && (
           <Composer
             agent={composeAgent}
@@ -240,6 +269,65 @@ export default function TerminalPage() {
         )}
       </main>
     </div>
+  );
+}
+
+/** Keeps the given order; tasks that appeared meanwhile go to the end so nothing above them moves. */
+function keepOrder(tasks: AgentTask[], order: string[]): AgentTask[] {
+  const pos = new Map(order.map((id, i) => [id, i]));
+  return [...tasks].sort((a, b) => (pos.get(a.id) ?? Infinity) - (pos.get(b.id) ?? Infinity));
+}
+
+function AccessGate(props: { access: TerminalAccess; loginEnabled: boolean; onLogin: (code: string) => Promise<void> }) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!code || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await props.onLogin(code);
+    } catch (err: any) {
+      setError(err?.message ?? "Anmeldung fehlgeschlagen");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="panel gate">
+      <div className="term-brand">Agenten-Terminal</div>
+      {props.access === "checking" && <p className="gate-text">Verbinde …</p>}
+      {props.access === "offline" && <p className="gate-text">Server nicht erreichbar. Ich versuche es weiter …</p>}
+      {props.access === "local_only" && (
+        <p className="gate-text">
+          Das Terminal ist nur auf dem Rechner freigegeben, auf dem der Server läuft. Für Laptop, PC oder Handy in <code>server/.env</code>{" "}
+          <code>AGENTS_TERMINAL_TOKEN</code> setzen und den Server neu starten.
+        </p>
+      )}
+      {props.access === "login_required" && (
+        <form onSubmit={submit} className="gate-form">
+          <label className="gate-text" htmlFor="gate-code">
+            Zugangscode (einmal pro Gerät)
+          </label>
+          <input
+            id="gate-code"
+            type="password"
+            autoComplete="current-password"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            autoFocus
+          />
+          {error && <div className="panel-error">{error}</div>}
+          <button type="submit" className="btn primary" disabled={busy || !code}>
+            Anmelden
+          </button>
+        </form>
+      )}
+    </section>
   );
 }
 
@@ -347,7 +435,9 @@ function TaskPanel(props: {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmStop, setConfirmStop] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
+  const scrolledOnce = useRef(false);
   const questionById = new Map(props.questions.map((q) => [q.id, q]));
   const active = isActive(task);
   const name = agent?.name ?? task.agentId;
@@ -358,10 +448,24 @@ function TaskPanel(props: {
 
   // Follow the live text like a terminal, unless you scrolled up to read.
   const lastText = props.messages?.[props.messages.length - 1]?.text;
+  // First load: start at the latest entry. Afterwards only follow if you are already at the bottom,
+  // except while a question is open: then the question and its answer buttons must stay visible
+  // without scrolling inside the panel (the full list may arrive after the first live events).
+  const messageCount = props.messages?.length ?? 0;
   useEffect(() => {
     const el = logRef.current;
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight;
-  }, [props.messages?.length, lastText]);
+    if (!el || !props.messages) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (!scrolledOnce.current || atBottom || props.openCount > 0) el.scrollTop = el.scrollHeight;
+    scrolledOnce.current = true;
+  }, [messageCount, lastText, props.openCount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // "Stopp" needs a second click within 4 s.
+  useEffect(() => {
+    if (!confirmStop) return;
+    const timer = setTimeout(() => setConfirmStop(false), 4000);
+    return () => clearTimeout(timer);
+  }, [confirmStop]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -489,8 +593,18 @@ function TaskPanel(props: {
             Los
           </button>
         ) : (
-          <button type="button" className="btn" disabled={busy} onClick={() => run(props.onStop)}>
-            Stopp
+          <button
+            type="button"
+            className={`btn ${confirmStop ? "danger" : ""}`}
+            disabled={busy}
+            onClick={() => {
+              if (!confirmStop) return setConfirmStop(true);
+              setConfirmStop(false);
+              void run(props.onStop);
+            }}
+            title={confirmStop ? "Zum Bestätigen nochmal klicken" : "Auftrag stoppen"}
+          >
+            {confirmStop ? "Wirklich stoppen?" : "Stopp"}
           </button>
         )}
       </form>
