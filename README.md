@@ -43,6 +43,7 @@ Voraussetzungen: Node.js 20+, PostgreSQL (lokal oder via `docker-compose up -d p
 
 ```bash
 npm install
+npm run prisma:generate       # nötig ab npm 11: npm führt Prismas Installationsskript nicht mehr selbst aus
 cp .env.example server/.env   # Werte bei Bedarf anpassen, siehe unten
 npm run prisma:migrate --workspace server
 npm run prisma:seed --workspace server
@@ -53,6 +54,11 @@ npm run dev:web               # Terminal 2 - http://localhost:5173
 Ohne echte `WHATSAPP_*`- oder `OPENAI_*`-Werte startet die Anwendung
 automatisch im Demo-Modus (Mock-WhatsApp-Provider, deterministische
 KI-Antworten) - ideal zum Ausprobieren der Oberfläche.
+
+Nur das Agenten-Terminal (`/terminal`) ausprobieren: `npm install`,
+`npm run prisma:generate`, dann `dev:server` und `dev:web`. Eine Datenbank
+ist dafür nicht nötig (die Job-Warteschlange meldet ohne Datenbank Fehler im
+Log, das Terminal funktioniert trotzdem).
 
 ## Umgebungsvariablen
 
@@ -92,6 +98,13 @@ Auto-Antwort-Logik für Stufe 2/3 sowie Kommunikationsstatistiken und
 differenzierte Team-Zuweisungsregeln sind bewusst noch nicht
 implementiert, um Fehlversand ungeprüft zu vermeiden - das ist der
 naheliegende nächste Ausbauschritt.
+
+## Agenten-Terminal
+
+Live-Übersicht und Chat mit Samantha und allen Agenten unter `/terminal`
+(rote Leuchtumrandung bei offenen Fragen, mehrere Geräte gleichzeitig, als App
+installierbar). Anbindung echter Agenten (z. B. n8n) siehe
+[`docs/AGENTEN_TERMINAL.md`](docs/AGENTEN_TERMINAL.md).
 
 ## Bekannte Vereinfachungen
 
