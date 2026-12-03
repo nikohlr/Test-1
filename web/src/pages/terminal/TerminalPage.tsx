@@ -37,6 +37,8 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString("de-DE", { hour: 
 function duration(task: AgentTask, nowMs: number) {
   const end = task.finishedAt ? new Date(task.finishedAt).getTime() : nowMs;
   const s = Math.max(0, Math.floor((end - new Date(task.createdAt).getTime()) / 1000));
+  if (s >= 86400) return `${Math.floor(s / 86400)} ${s >= 172800 ? "Tage" : "Tag"} ${Math.floor((s % 86400) / 3600)} Std`;
+  if (s >= 3600) return `${Math.floor(s / 3600)} Std ${Math.floor((s % 3600) / 60)} min`;
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} min`;
 }
 

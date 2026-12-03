@@ -202,6 +202,9 @@ agentsRouter.post("/inbound", requireInboundToken, (req, res) => {
     return res.json(store.updateTask(existing.id, { title: event.title, status: event.status, finishedAt: event.finishedAt }));
   }
 
+  // Closing questions only makes sense for a task that exists.
+  if (event.type === "resolve" && !existing) throw new AgentStoreError(404, `Auftrag "${event.taskId}" nicht gefunden`);
+
   // step / progress / message / question: an unknown taskId opens exactly that task;
   // without taskId fall back to the agent's latest active task, or open a new one.
   const fallbackTitle = event.type === "question" ? "Rückfrage" : "Meldung";

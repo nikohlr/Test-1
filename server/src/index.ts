@@ -82,7 +82,9 @@ function listen(host?: string) {
   // An address that is not there yet (e.g. Tailscale still starting) must not take the others down.
   server.on("error", (err: NodeJS.ErrnoException) => {
     logger.error({ host, err: err.message }, "Adresse nicht verfügbar, neuer Versuch in 30 s");
-    if (err.code === "EADDRINUSE") process.exit(1); // another instance runs; the service watchdog decides
+    // Port taken on localhost (or all addresses): another instance runs, let the service watchdog decide.
+    // On an extra address (e.g. Tailscale) keep serving localhost and try that address again later.
+    if (err.code === "EADDRINUSE" && (!host || ["127.0.0.1", "::1", "localhost", "0.0.0.0", "::"].includes(host))) process.exit(1);
     setTimeout(() => listen(host), 30_000).unref();
   });
 }
