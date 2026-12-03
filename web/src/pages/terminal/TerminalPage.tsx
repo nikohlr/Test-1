@@ -154,9 +154,11 @@ export default function TerminalPage() {
   return (
     <div className="term" data-theme={theme} style={{ ["--scale" as string]: scale }}>
       <header className="term-header">
-        <Link to="/messages" className="term-back" title="Zur Kommunikationszentrale">
-          ←
-        </Link>
+        {!t.standalone && (
+          <Link to="/messages" className="term-back" title="Zur Kommunikationszentrale">
+            ←
+          </Link>
+        )}
         <div className="term-title">
           <div className="term-brand">Agenten-Terminal</div>
           <div className="term-date">{now.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</div>
@@ -441,6 +443,10 @@ function TaskPanel(props: {
   const questionById = new Map(props.questions.map((q) => [q.id, q]));
   const active = isActive(task);
   const name = agent?.name ?? task.agentId;
+  const stopWhen = agent?.stopWhen ?? "any";
+  const canStop = active && (stopWhen === "any" || (stopWhen === "waiting" && task.status === "waiting"));
+  // Agents without follow-ups only take answers to an open question; new work goes through "Neuer Auftrag".
+  const canWrite = props.openCount > 0 || (agent?.followUps ?? true);
 
   useEffect(() => {
     void props.loadMessages(task.id);
@@ -573,8 +579,13 @@ function TaskPanel(props: {
         <textarea
           rows={1}
           value={draft}
+          disabled={!canWrite}
           placeholder={
-            props.openCount === 1
+            !canWrite
+              ? active
+                ? `${name} arbeitet. Ergänzungen bitte als neuen Auftrag.`
+                : `Weiterer Auftrag: oben „+ Neuer Auftrag“`
+              : props.openCount === 1
               ? `Antwort an ${name} … (Enter sendet)`
               : active
               ? `Ergänzung für ${name} … (Enter sendet, Shift+Enter neue Zeile)`
@@ -588,7 +599,7 @@ function TaskPanel(props: {
             }
           }}
         />
-        {draft.trim() || !active ? (
+        {draft.trim() || !canStop ? (
           <button type="submit" className="btn primary" disabled={busy || !draft.trim()}>
             Los
           </button>

@@ -14,7 +14,13 @@ export interface Agent {
   webhookUrl: string | null;
   avatarUrl: string | null;
   lastActivityAt: string;
+  /** When "Stopp" is possible: any active task, only while it waits for you, or never. */
+  stopWhen: StopWhen;
+  /** Whether the agent accepts follow-up messages besides answers to its questions. */
+  followUps: boolean;
 }
+
+export type StopWhen = "any" | "waiting" | "never";
 
 export type TaskStatus = "running" | "waiting" | "done" | "stopped" | "failed";
 

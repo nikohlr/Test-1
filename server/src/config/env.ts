@@ -18,6 +18,10 @@ function parseAgentRegistry(raw: string | undefined): Array<{ id: string; name: 
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? "development",
   port: Number(process.env.PORT ?? 4000),
+  /** Comma-separated addresses to listen on (e.g. "127.0.0.1,100.x.y.z" for localhost + Tailscale). Empty = all. */
+  listenHosts: (process.env.LISTEN_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean),
+  /** Built web app (web/dist) to serve from this server, for running without the Vite dev server. */
+  webDistDir: process.env.WEB_DIST_DIR?.trim() || null,
   appBaseUrl: process.env.APP_BASE_URL ?? "http://localhost:4000",
   webBaseUrl: process.env.WEB_BASE_URL ?? "http://localhost:5173",
   jwtSecret: process.env.JWT_SECRET ?? "dev-only-insecure-secret",
@@ -51,6 +55,8 @@ export const env = {
     outboundToken: process.env.AGENTS_OUTBOUND_TOKEN,
     /** JSON list of agents, e.g. [{"id":"samantha","name":"Samantha","role":"Leitung","isLead":true,"webhookUrl":"https://..."}] */
     registry: parseAgentRegistry(process.env.AGENTS_REGISTRY),
+    /** Terminal-only installation: "/" opens the terminal, no link back to the communication hub. */
+    standalone: process.env.AGENTS_STANDALONE === "true",
   },
 
   retention: {

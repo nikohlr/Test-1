@@ -13,7 +13,7 @@ export const agentsRouter = Router();
 
 // Tells the terminal whether it may load, needs the access code, or is local-only.
 agentsRouter.get("/session", (req, res) => {
-  res.json({ access: terminalAccess(req), loginEnabled: !!env.agents.terminalToken });
+  res.json({ access: terminalAccess(req), loginEnabled: !!env.agents.terminalToken, standalone: env.agents.standalone });
 });
 agentsRouter.post("/login", loginHandler);
 agentsRouter.post("/logout", logoutHandler);
@@ -87,6 +87,9 @@ terminal.post("/tasks/:taskId/messages", (req, res) => {
     void deliverToAgent(store, agent, task, "answer", text, open[0].id);
     return res.status(201).json({ answered: open[0].id });
   }
+  if (!agent.followUps) {
+    throw new AgentStoreError(409, `${agent.name} nimmt keine Ergänzungen an. Bitte einen neuen Auftrag anlegen.`);
+  }
   const message = store.addMessage(task.id, "user", text);
   if (task.status !== "running" && task.status !== "waiting") store.updateTask(task.id, { status: "running" });
   void deliverToAgent(store, agent, task, "message", text);
@@ -106,9 +109,14 @@ terminal.post("/tasks/:taskId/stop", (req, res) => {
   const store = getAgentStore();
   const task = store.getTask(req.params.taskId);
   if (!task) return res.status(404).json({ error: "Auftrag nicht gefunden" });
+  const agent = store.getAgent(task.agentId)!;
+  if (task.status !== "running" && task.status !== "waiting") throw new AgentStoreError(409, "Auftrag läuft nicht mehr");
+  if (agent.stopWhen === "never" || (agent.stopWhen === "waiting" && task.status !== "waiting")) {
+    throw new AgentStoreError(409, `${agent.name} kann diesen Auftrag nicht stoppen, solange er läuft.`);
+  }
   const updated = store.updateTask(task.id, { status: "stopped" });
   store.addMessage(task.id, "system", "Von dir gestoppt.");
-  void deliverToAgent(store, store.getAgent(task.agentId)!, task, "stop", "stop");
+  void deliverToAgent(store, agent, task, "stop", "stop");
   res.json(updated);
 });
 
@@ -135,6 +143,8 @@ const inboundSchema = z.discriminatedUnion("type", [
     isLead: z.boolean().optional(),
     webhookUrl: httpUrl.nullable().optional(),
     avatarUrl: httpUrl.nullable().optional(),
+    stopWhen: z.enum(["any", "waiting", "never"]).optional(),
+    followUps: z.boolean().optional(),
   }),
   z.object({ type: z.literal("status"), agentId: id, status: z.enum(["idle", "working", "waiting", "error", "offline"]) }),
   z.object({
@@ -144,10 +154,14 @@ const inboundSchema = z.discriminatedUnion("type", [
     title: z.string().optional(),
     instruction: z.string().optional(),
     status: z.enum(["running", "waiting", "done", "stopped", "failed"]).optional(),
+    /** When the task really started / ended (e.g. taken over from another task system). */
+    createdAt: z.string().datetime({ offset: true }).optional(),
+    finishedAt: z.string().datetime({ offset: true }).optional(),
   }),
   z.object({ type: z.literal("step"), agentId: id, taskId: id.optional(), text: z.string().min(1) }),
   z.object({ type: z.literal("progress"), agentId: id, taskId: id.optional(), text: z.string().min(1) }),
   z.object({ type: z.literal("message"), agentId: id, taskId: id.optional(), text: z.string().min(1) }),
+  z.object({ type: z.literal("resolve"), agentId: id, taskId: id, note: z.string().max(500).optional() }),
   z.object({
     type: z.literal("question"),
     agentId: id,
@@ -176,10 +190,16 @@ agentsRouter.post("/inbound", requireInboundToken, (req, res) => {
 
   if (event.type === "task") {
     if (!existing) {
-      const task = store.createTask(event.agentId, event.instruction ?? event.title ?? "Auftrag", { id: event.taskId, title: event.title });
-      return res.json(event.status && event.status !== "running" ? store.updateTask(task.id, { status: event.status }) : task);
+      const task = store.createTask(event.agentId, event.instruction ?? event.title ?? "Auftrag", {
+        id: event.taskId,
+        title: event.title,
+        createdAt: event.createdAt,
+      });
+      return res.json(
+        event.status && event.status !== "running" ? store.updateTask(task.id, { status: event.status, finishedAt: event.finishedAt }) : task
+      );
     }
-    return res.json(store.updateTask(existing.id, { title: event.title, status: event.status }));
+    return res.json(store.updateTask(existing.id, { title: event.title, status: event.status, finishedAt: event.finishedAt }));
   }
 
   // step / progress / message / question: an unknown taskId opens exactly that task;
@@ -190,6 +210,8 @@ agentsRouter.post("/inbound", requireInboundToken, (req, res) => {
     : store.latestActiveTask(event.agentId) ?? store.createTask(event.agentId, fallbackTitle);
 
   switch (event.type) {
+    case "resolve":
+      return res.json(store.resolveQuestions(task.id, event.note));
     case "step":
       return res.json(store.updateTask(task.id, { step: event.text }));
     case "progress":

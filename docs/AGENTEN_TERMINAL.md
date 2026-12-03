@@ -23,12 +23,15 @@ Content-Type: application/json
 | `type`     | Felder                                                                      | Wirkung |
 |------------|-----------------------------------------------------------------------------|---------|
 | `register` | `agentId`, `name`, `role?`, `isLead?`, `webhookUrl?`, `avatarUrl?`           | Mitarbeiter anlegen/aktualisieren |
-| `task`     | `agentId`, `taskId?`, `title?`, `instruction?`, `status?` (running/waiting/done/stopped/failed) | Auftrag anlegen oder Status setzen |
+| `task`     | `agentId`, `taskId?`, `title?`, `instruction?`, `status?` (running/waiting/done/stopped/failed), `createdAt?`, `finishedAt?` (ISO-Zeit) | Auftrag anlegen oder Status setzen |
 | `step`     | `agentId`, `taskId?`, `text`                                                | Schrittzähler +1, aktueller Schritt („liest kontakt_b.jpg“) |
 | `progress` | `agentId`, `taskId?`, `text`                                                | Text an den laufenden Arbeitsstand anhängen |
 | `message`  | `agentId`, `taskId?`, `text`                                                | Neuer Absatz/Ergebnis im Panel |
 | `question` | `agentId`, `taskId?`, `text`, `options?` (max. 6)                           | Rote Markierung, bis du antwortest |
 | `status`   | `agentId`, `status` (idle/working/waiting/error/offline)                    | Status des Mitarbeiters (z. B. offline) |
+| `resolve`  | `agentId`, `taskId`, `note?`                                                | Offene Fragen schließen (z. B. anderswo beantwortet), Auftrag läuft weiter |
+
+Bei `register` zusätzlich möglich: `stopWhen` (`any` / `waiting` / `never`: wann „Stopp“ angeboten wird) und `followUps` (`false`: nur Antworten auf Fragen, keine Ergänzungen).
 
 Ohne `taskId` landet die Meldung beim zuletzt aktiven Auftrag des Agenten.
 
@@ -38,6 +41,13 @@ Ohne `taskId` landet die Meldung beim zuletzt aktiven Auftrag des Agenten.
    Optional wird `AGENTS_OUTBOUND_TOKEN` als Bearer-Token mitgeschickt.
 
 Mitarbeiter können auch beim Start fest über `AGENTS_REGISTRY` (JSON) eingetragen werden, siehe `.env.example`.
+
+## Dauerbetrieb ohne Vite
+
+`npm run build`, dann den Server mit `node server/dist/index.js` starten und setzen:
+`WEB_DIST_DIR=<pfad>/web/dist` (Server liefert die Oberfläche selbst aus), `AGENTS_STANDALONE=true` (`/` öffnet das Terminal),
+`LISTEN_HOSTS=127.0.0.1,<Tailscale-IP>` (nur diese Adressen), `AGENTS_STATE_FILE=<pfad>` (Zustand außerhalb des Repos).
+Ohne `DATABASE_URL` bleibt die Job-Warteschlange aus.
 
 ## Zugriff von Laptop/PC/Handy
 

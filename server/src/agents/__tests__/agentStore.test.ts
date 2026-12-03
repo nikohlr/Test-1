@@ -57,6 +57,25 @@ describe("AgentStore tasks", () => {
     expect(msgs[0].text).toBe("Ich sammle Material. Jetzt schneide ich.");
   });
 
+  it("closes open questions answered elsewhere and lets the task run again", () => {
+    const { store, task } = setup();
+    store.askQuestion(task.id, "A oder B?");
+    store.resolveQuestions(task.id, "Per WhatsApp beantwortet.");
+    expect(store.openQuestions()).toHaveLength(0);
+    expect(store.getTask(task.id)!.status).toBe("running");
+    expect(store.listMessages(task.id).some((m) => m.from === "system")).toBe(true);
+  });
+
+  it("gives agents without capabilities the permissive defaults", () => {
+    const store = new AgentStore(null);
+    const a = store.upsertAgent({ id: "x", name: "X" });
+    expect(a.stopWhen).toBe("any");
+    expect(a.followUps).toBe(true);
+    const b = store.upsertAgent({ id: "x", stopWhen: "waiting", followUps: false });
+    expect(b.stopWhen).toBe("waiting");
+    expect(store.upsertAgent({ id: "x", name: "X2" }).followUps).toBe(false);
+  });
+
   it("rejects answering the same question twice", () => {
     const { store, task } = setup();
     const q = store.askQuestion(task.id, "Frage");

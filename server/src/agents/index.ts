@@ -8,7 +8,7 @@ let store: AgentStore | null = null;
 
 export function getAgentStore(): AgentStore {
   if (!store) {
-    store = new AgentStore(path.join(process.cwd(), "storage", "agents", "state.json"));
+    store = new AgentStore(process.env.AGENTS_STATE_FILE?.trim() || path.join(process.cwd(), "storage", "agents", "state.json"));
     for (const agent of env.agents.registry) {
       store.upsertAgent(agent);
     }

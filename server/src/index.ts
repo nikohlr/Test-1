@@ -1,4 +1,5 @@
 import express from "express";
+import fs from "fs";
 import cors from "cors";
 import path from "path";
 import pinoHttp from "pino-http";
@@ -52,19 +53,41 @@ app.use("/api/agents", agentsRouter);
 
 app.use(errorHandler);
 
+// Built web app (production / service mode): static files plus SPA fallback for client routes.
+if (env.webDistDir) {
+  const dist = path.resolve(env.webDistDir);
+  const indexHtml = path.join(dist, "index.html");
+  if (!fs.existsSync(indexHtml)) {
+    logger.error({ dist }, "WEB_DIST_DIR enthält keine index.html (erst 'npm run build --workspace web')");
+  } else {
+    if (env.agents.standalone) app.get("/", (_req, res) => res.redirect("/terminal"));
+    app.use(express.static(dist, { index: false }));
+    app.get(/^\/(?!api\/|media\/|webhooks\/).*/, (_req, res) => res.sendFile(indexHtml));
+  }
+}
+
 registerAllJobHandlers();
 getAgentStore();
-startQueueWorker();
+// The job queue lives in PostgreSQL; without a database (terminal-only installation) it would only log errors.
+if (process.env.DATABASE_URL) startQueueWorker();
+else logger.warn("Keine DATABASE_URL: Job-Warteschlange ist aus (nur Agenten-Terminal)");
 
-app.listen(env.port, () => {
-  logger.info(
-    {
-      port: env.port,
-      whatsappDemoMode: isWhatsAppDemoMode(),
-      openaiDemoMode: isOpenAiDemoMode(),
-    },
-    `Broszeit Communication Hub server listening on :${env.port}`
-  );
-  if (isWhatsAppDemoMode()) logger.warn("WhatsApp läuft im DEMO-MODUS (keine echten Zugangsdaten hinterlegt)");
-  if (isOpenAiDemoMode()) logger.warn("OpenAI läuft im DEMO-MODUS (kein API-Schlüssel hinterlegt)");
-});
+function listen(host?: string) {
+  const onListening = () =>
+    logger.info(
+      { port: env.port, host: host ?? "*", whatsappDemoMode: isWhatsAppDemoMode(), openaiDemoMode: isOpenAiDemoMode() },
+      `Broszeit Communication Hub server listening on ${host ?? "*"}:${env.port}`
+    );
+  const server = host ? app.listen(env.port, host, onListening) : app.listen(env.port, onListening);
+  // An address that is not there yet (e.g. Tailscale still starting) must not take the others down.
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    logger.error({ host, err: err.message }, "Adresse nicht verfügbar, neuer Versuch in 30 s");
+    if (err.code === "EADDRINUSE") process.exit(1); // another instance runs; the service watchdog decides
+    setTimeout(() => listen(host), 30_000).unref();
+  });
+}
+
+if (env.listenHosts.length) env.listenHosts.forEach((h) => listen(h));
+else listen();
+if (isWhatsAppDemoMode()) logger.warn("WhatsApp läuft im DEMO-MODUS (keine echten Zugangsdaten hinterlegt)");
+if (isOpenAiDemoMode()) logger.warn("OpenAI läuft im DEMO-MODUS (kein API-Schlüssel hinterlegt)");

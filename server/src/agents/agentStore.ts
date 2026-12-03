@@ -102,6 +102,8 @@ export class AgentStore extends EventEmitter {
       webhookUrl: input.webhookUrl !== undefined ? input.webhookUrl : existing?.webhookUrl ?? null,
       avatarUrl: input.avatarUrl !== undefined ? input.avatarUrl : existing?.avatarUrl ?? null,
       lastActivityAt: now(),
+      stopWhen: input.stopWhen ?? existing?.stopWhen ?? "any",
+      followUps: input.followUps ?? existing?.followUps ?? true,
     };
     // An agent with an open question is always "waiting" until it is answered.
     if (this.openQuestions({ agentId: agent.id }).length > 0 && agent.status !== "error") agent.status = "waiting";
@@ -125,8 +127,9 @@ export class AgentStore extends EventEmitter {
 
   // --- tasks ---------------------------------------------------------------
 
-  createTask(agentId: string, instruction: string, opts: { id?: string; title?: string } = {}): AgentTask {
+  createTask(agentId: string, instruction: string, opts: { id?: string; title?: string; createdAt?: string } = {}): AgentTask {
     this.requireAgent(agentId);
+    const createdAt = opts.createdAt && !Number.isNaN(Date.parse(opts.createdAt)) ? new Date(opts.createdAt).toISOString() : now();
     const task: AgentTask = {
       id: opts.id ?? randomUUID(),
       agentId,
@@ -136,7 +139,7 @@ export class AgentStore extends EventEmitter {
       stepCount: 0,
       currentStep: null,
       archived: false,
-      createdAt: now(),
+      createdAt,
       updatedAt: now(),
       finishedAt: null,
     };
@@ -147,7 +150,10 @@ export class AgentStore extends EventEmitter {
     return task;
   }
 
-  updateTask(taskId: string, patch: { title?: string; status?: TaskStatus; step?: string; archived?: boolean }): AgentTask {
+  updateTask(
+    taskId: string,
+    patch: { title?: string; status?: TaskStatus; step?: string; archived?: boolean; finishedAt?: string }
+  ): AgentTask {
     const task = this.requireTask(taskId);
     if (patch.title) task.title = patch.title;
     if (patch.archived !== undefined) task.archived = patch.archived;
@@ -163,7 +169,8 @@ export class AgentStore extends EventEmitter {
       if (wasFinished && (status === "running" || status === "waiting")) this.runs.set(taskId, this.runOf(taskId) + 1);
       task.status = status;
       const finished = status === "done" || status === "stopped" || status === "failed";
-      task.finishedAt = finished ? task.finishedAt ?? now() : null;
+      const reported = patch.finishedAt && !Number.isNaN(Date.parse(patch.finishedAt)) ? new Date(patch.finishedAt).toISOString() : null;
+      task.finishedAt = finished ? reported ?? task.finishedAt ?? now() : null;
       if (finished) {
         task.currentStep = null;
         // A finished task cannot wait for an answer anymore.
@@ -247,6 +254,21 @@ export class AgentStore extends EventEmitter {
     return question;
   }
 
+  /** The agent got its answer some other way (e.g. WhatsApp): close the task's open questions without an answer text. */
+  resolveQuestions(taskId: string, note?: string): AgentTask {
+    this.requireTask(taskId);
+    const open = this.openQuestions({ taskId });
+    for (const q of open) {
+      q.status = "answered";
+      q.answer = null;
+      q.answeredAt = now();
+      this.emitEvent({ type: "question", question: q });
+    }
+    if (open.length && note) this.addMessage(taskId, "system", note);
+    const task = this.getTask(taskId)!;
+    return task.status === "waiting" ? this.updateTask(taskId, { status: "running" }) : task;
+  }
+
   // --- internals -----------------------------------------------------------
 
   private syncAgentFromTasks(agentId: string) {
@@ -295,7 +317,7 @@ export class AgentStore extends EventEmitter {
     if (!this.persistFile || !fs.existsSync(this.persistFile)) return;
     try {
       const state = JSON.parse(fs.readFileSync(this.persistFile, "utf8")) as PersistedState;
-      (state.agents ?? []).forEach((a) => this.agents.set(a.id, a));
+      (state.agents ?? []).forEach((a) => this.agents.set(a.id, { ...a, stopWhen: a.stopWhen ?? "any", followUps: a.followUps ?? true }));
       this.tasks = state.tasks ?? [];
       this.messages = (state.messages ?? []).filter((m) => m.taskId);
       this.questions = (state.questions ?? []).filter((q) => q.taskId);

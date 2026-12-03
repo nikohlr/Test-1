@@ -14,6 +14,8 @@ export interface Agent {
   webhookUrl: string | null;
   avatarUrl: string | null;
   lastActivityAt: string;
+  stopWhen: "any" | "waiting" | "never";
+  followUps: boolean;
 }
 
 export interface AgentTask {
@@ -93,6 +95,7 @@ const RECENT_EVENTS = 2000;
 export function useAgentTerminal() {
   const [access, setAccess] = useState<TerminalAccess>("checking");
   const [loginEnabled, setLoginEnabled] = useState(false);
+  const [standalone, setStandalone] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [questions, setQuestions] = useState<AgentQuestion[]>([]);
@@ -137,8 +140,11 @@ export function useAgentTerminal() {
 
   const checkSession = useCallback(async () => {
     try {
-      const s = await api.get<{ access: "local" | "session" | "login_required" | "local_only"; loginEnabled: boolean }>("/agents/session");
+      const s = await api.get<{ access: "local" | "session" | "login_required" | "local_only"; loginEnabled: boolean; standalone?: boolean }>(
+        "/agents/session"
+      );
       setLoginEnabled(s.loginEnabled);
+      setStandalone(!!s.standalone);
       setAccess(s.access === "local" || s.access === "session" ? "ok" : s.access);
     } catch {
       setAccess("offline");
@@ -219,6 +225,7 @@ export function useAgentTerminal() {
   return {
     access,
     loginEnabled,
+    standalone,
     login: async (code: string) => {
       await post("/agents/login", { code });
       await checkSession();
